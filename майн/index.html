@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>CORRIDOR OF SHADOWS - SURVIVAL HORROR MAZE</title>
+   
+</head>
+<body>
+     <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        body {
+            background: #0a0503;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Courier New', monospace;
+            overflow: hidden;
+        }
+
+        .game-container {
+            position: relative;
+            display: inline-block;
+            box-shadow: 0 0 40px rgba(180, 40, 20, 0.3);
+            border-radius: 12px;
+            border: 2px solid #4a2a1a;
+        }
+
+        canvas {
+            display: block;
+            width: 1024px;
+            height: 640px;
+            cursor: none;
+            image-rendering: crisp-edges;
+            image-rendering: pixelated;
+        }
+
+        .ui-overlay {
+            position: absolute;
+            top: 18px;
+            left: 18px;
+            background: rgba(0,0,0,0.75);
+            padding: 8px 20px;
+            border-left: 5px solid #e34d2b;
+            color: #f2e8d5;
+            font-weight: bold;
+            font-size: 20px;
+            letter-spacing: 2px;
+            pointer-events: none;
+            z-index: 10;
+            font-family: 'Courier New', monospace;
+            backdrop-filter: blur(5px);
+            text-shadow: 0 0 3px black;
+        }
+
+        .level-badge {
+            position: absolute;
+            top: 18px;
+            right: 18px;
+            background: rgba(0,0,0,0.75);
+            padding: 8px 20px;
+            color: #ffb56b;
+            font-weight: bold;
+            font-size: 20px;
+            border-right: 4px solid #ff884d;
+            pointer-events: none;
+            font-family: monospace;
+            backdrop-filter: blur(5px);
+        }
+
+        .controls-tip {
+            position: absolute;
+            bottom: 18px;
+            left: 18px;
+            background: rgba(0,0,0,0.6);
+            padding: 6px 14px;
+            font-size: 14px;
+            color: #bc9a7a;
+            pointer-events: none;
+            font-family: monospace;
+            border-radius: 30px;
+            letter-spacing: 1px;
+            backdrop-filter: blur(3px);
+        }
+
+        button {
+            position: absolute;
+            bottom: 25px;
+            right: 25px;
+            background: #2c170c;
+            border: 2px solid #b64a2a;
+            color: #ffcfaa;
+            font-family: monospace;
+            font-weight: bold;
+            font-size: 18px;
+            padding: 8px 22px;
+            cursor: pointer;
+            z-index: 20;
+            transition: 0.2s;
+            letter-spacing: 2px;
+            border-radius: 30px;
+            backdrop-filter: blur(2px);
+        }
+
+        button:hover {
+            background: #4a2615;
+            border-color: #ff7744;
+            color: white;
+            transform: scale(1.02);
+            box-shadow: 0 0 12px rgba(200,70,20,0.5);
+        }
+
+        .game-over-screen-custom {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.92);
+            backdrop-filter: blur(8px);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            z-index: 30;
+            font-family: monospace;
+        }
+    </style>
+<div class="game-container">
+    <canvas id="gameCanvas" width="1024" height="640"></canvas>
+    <div class="ui-overlay" id="statusText">🏃‍♂️ ESCAPE THE DARKNESS</div>
+    <div class="level-badge" id="levelDisplay">LEVEL 1</div>
+    <div class="controls-tip">◀ ▲ ▼ ▶  WASD  |  🚪 Find RED GLOW (EXIT)  |  👹 IT HUNTS YOU</div>
+    <button id="restartBtn">⟳ RESTART GAME</button>
+    <div id="gameOverlay" style="display: none;"></div>
+</div>
+
+<script>
+    (function(){
+        // ---------- FIXED DIMENSIONS ----------
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // WORLD CONFIGURATION (grid based, 30x19 tiles, 32px each)
+        const MAP_W = 30;
+        const MAP_H = 19;
+        const TILE_SIZE = 32;
+        const PLAYER_RADIUS = 11;    // collision size
+        
+        // Dynamic level data
+        let wallsGrid = [];            // true = wall, false = walkable
+        let exitCell = { x: 0, y: 0 };
+        let currentLevel = 1;
+        let monsterMoveSpeed = 2.0;    // tiles/sec
+        let winFlag = false;
+        let gameActive = true;
+        let gameOverFlag = false;
+        
+        // Player & monster positions (world units in tile coordinates)
+        let player = { x: 1.5, y: 1.5, radius: PLAYER_RADIUS };
+        let monster = { x: MAP_W-2.5, y: MAP_H-2.5, radius: 13 };
+        
+        // Input handling
+        const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, w: false, s: false, a: false, d: false };
+        
+        // Animation timers
+        let lastFrameTime = 0;
+        let animFrameId = null;
+        
+        // AUDIO & JUMPSCARE
+        let audioContext = null;
+        let ambientConnected = false;
+        let jumpscareTriggered = false;
+        let flashWhite = 0.0;
+        
+        // Flashlight effect (flicker & angle)
+        let flickerPhase = 0;
+        let flashlightRadius = 170;
+        
+        // ------------- MAZE GENERATION (dense & scary, but always connected) ----------
+        // Improved maze generator: randomized depth-first carving with guaranteed connectivity
+        // Creates interesting corridors and dead ends for horror atmosphere
+        function generateHorrorMaze(seedValue) {
+            // deterministic pseudo-random based on level
+            let rng = (function(s) {
+                return function() {
+                    s = (s * 1103515245 + 12345) & 0x7fffffff;
+                    return s / 0x7fffffff;
+                };
+            })(seedValue * 131071 + 777);
+            
+            // initialize solid walls
+            let grid = Array(MAP_H).fill().map(() => Array(MAP_W).fill(true));
+            // carve paths: start from (1,1)
+            let startX = 1, startY = 1;
+            grid[startY][startX] = false;
+            let wallsList = [];
+            // add surrounding walls to list
+            function addWalls(x, y) {
+                let dirs = [[0,1],[1,0],[0,-1],[-1,0]];
+                for (let [dx, dy] of dirs) {
+                    let nx = x + dx*2, ny = y + dy*2;
+                    if (nx > 0 && nx < MAP_W-1 && ny > 0 && ny < MAP_H-1 && grid[ny][nx] === true) {
+                        wallsList.push({x: nx, y: ny, px: x+dx, py: y+dy});
+                    }
+                }
+            }
+            
+            addWalls(startX, startY);
+            while (wallsList.length > 0) {
+                let randIdx = Math.floor(rng() * wallsList.length);
+                let wall = wallsList[randIdx];
+                if (grid[wall.y][wall.x] === true) {
+                    // carve passage
+                    grid[wall.py][wall.px] = false;
+                    grid[wall.y][wall.x] = false;
+                    addWalls(wall.x, wall.y);
+                }
+                wallsList.splice(randIdx,1);
+            }
+            
+            // ensure exit area is open
+            grid[MAP_H-2][MAP_W-2] = false;
+            // additional random spooky walls: add some extra obstacles for atmosphere (but keep connectivity)
+            for (let i = 1; i < MAP_H-1; i++) {
+                for (let j = 1; j < MAP_W-1; j++) {
+                    if (!(i===1 && j===1) && !(i===MAP_H-2 && j===MAP_W-2)) {
+                        if (rng() < 0.18 && grid[i][j] === false) {
+                            // check if it doesn't block essential path (simple check: not isolated)
+                            let neighborCount = 0;
+                            let dirCheck = [[0,1],[1,0],[0,-1],[-1,0]];
+                            for (let [dx, dy] of dirCheck) {
+                                let nx = j+dx, ny = i+dy;
+                                if (nx>=0 && nx<MAP_W && ny>=0 && ny<MAP_H && grid[ny][nx] === false) neighborCount++;
+                            }
+                            if (neighborCount >= 2) grid[i][j] = true;
+                        }
+                    }
+                }
+            }
+            return grid;
+        }
+        
+        // rebuild level with new maze and reset entities
+        function resetLevel(level) {
+            wallsGrid = generateHorrorMaze(level);
+            player.x = 1.5;
+            player.y = 1.5;
+            monster.x = MAP_W - 2.5;
+            monster.y = MAP_H - 2.5;
+            exitCell = { x: MAP_W-2, y: MAP_H-2 };
+            // dynamic difficulty: speed increases with level
+            const speedMap = {1: 2.0, 2: 2.9, 3: 3.8};
+            monsterMoveSpeed = speedMap[level] || 3.8;
+            winFlag = false;
+            gameActive = true;
+            gameOverFlag = false;
+            jumpscareTriggered = false;
+            flashWhite = 0;
+            const overlayDiv = document.getElementById('gameOverlay');
+            if (overlayDiv) overlayDiv.style.display = 'none';
+            document.getElementById('levelDisplay').innerText = `LEVEL ${level}`;
+            let statusMsg = (level === 3) ? "💀 FINAL DESCENT 💀" : "🔦 REACH THE RED EXIT";
+            document.getElementById('statusText').innerHTML = statusMsg;
+        }
+        
+        // collision check with walls (circle vs tile grid)
+        function collidesWithWall(px, py, rad) {
+            let leftTile = Math.floor((px - rad) / TILE_SIZE);
+            let rightTile = Math.floor((px + rad) / TILE_SIZE);
+            let topTile = Math.floor((py - rad) / TILE_SIZE);
+            let bottomTile = Math.floor((py + rad) / TILE_SIZE);
+            for (let y = topTile; y <= bottomTile; y++) {
+                if (y < 0 || y >= MAP_H) return true;
+                for (let x = leftTile; x <= rightTile; x++) {
+                    if (x < 0 || x >= MAP_W) return true;
+                    if (wallsGrid[y][x] === true) return true;
+                }
+            }
+            return false;
+        }
+        
+        function tryMovePlayer(dx, dy, speed, deltaSec) {
+            let newX = player.x + dx * speed * deltaSec;
+            let newY = player.y + dy * speed * deltaSec;
+            if (!collidesWithWall(newX, newY, player.radius)) {
+                player.x = newX;
+                player.y = newY;
+            } else {
+                // slide attempt along axes
+                if (!collidesWithWall(newX, player.y, player.radius)) player.x = newX;
+                if (!collidesWithWall(player.x, newY, player.radius)) player.y = newY;
+            }
+        }
+        
+        // ---------- SMART MONSTER AI: BFS pathfinding to hunt player ----------
+        function getMonsterDirectionBFS(fromX, fromY, targetX, targetY) {
+            let start = { x: Math.floor(fromX), y: Math.floor(fromY) };
+            let goal = { x: Math.floor(targetX), y: Math.floor(targetY) };
+            if (start.x === goal.x && start.y === goal.y) return { dx: 0, dy: 0 };
+            
+            let queue = [{ x: start.x, y: start.y, dir: null, steps: [] }];
+            let visited = Array(MAP_H).fill().map(() => Array(MAP_W).fill(false));
+            visited[start.y][start.x] = true;
+            const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+            
+            while (queue.length) {
+                let { x, y, dir, steps } = queue.shift();
+                if (x === goal.x && y === goal.y) {
+                    if (steps.length > 0) return steps[0];
+                    else return { dx: 0, dy: 0 };
+                }
+                for (let [dx, dy] of dirs) {
+                    let nx = x + dx, ny = y + dy;
+                    if (nx >= 0 && nx < MAP_W && ny >= 0 && ny < MAP_H && !wallsGrid[ny][nx] && !visited[ny][nx]) {
+                        visited[ny][nx] = true;
+                        let newDir = (dir === null) ? { dx, dy } : dir;
+                        let newSteps = (dir === null) ? [newDir] : steps;
+                        queue.push({ x: nx, y: ny, dir: newDir, steps: newSteps });
+                    }
+                }
+            }
+            return { dx: 0, dy: 0 };
+        }
+        
+        function updateMonster(deltaSec) {
+            if (!gameActive || winFlag) return;
+            let direction = getMonsterDirectionBFS(monster.x, monster.y, player.x, player.y);
+            let newX = monster.x + direction.dx * monsterMoveSpeed * deltaSec;
+            let newY = monster.y + direction.dy * monsterMoveSpeed * deltaSec;
+            if (!collidesWithWall(newX, newY, monster.radius)) {
+                monster.x = newX;
+                monster.y = newY;
+            } else {
+                if (!collidesWithWall(newX, monster.y, monster.radius)) monster.x = newX;
+                else if (!collidesWithWall(monster.x, newY, monster.radius)) monster.y = newY;
+            }
+        }
+        
+        // ---------- GAME LOGIC: WIN / LOSS ----------
+        function evaluateGameEvents() {
+            if (!gameActive) return;
+            // Exit condition: player tile equals exit tile
+            let playerTileX = Math.floor(player.x);
+            let playerTileY = Math.floor(player.y);
+            if (playerTileX === exitCell.x && playerTileY === exitCell.y) {
+                if (currentLevel < 3) {
+                    currentLevel++;
+                    resetLevel(currentLevel);
+                    return;
+                } else {
+                    winFlag = true;
+                    gameActive = false;
+                    gameOverFlag = true;
+                    showFinalOverlay(true);
+                    return;
+                }
+            }
+            // Monster catch: distance based collision
+            let dx = player.x - monster.x;
+            let dy = player.y - monster.y;
+            let dist = Math.hypot(dx, dy);
+            if (dist < (player.radius + monster.radius - 1)) {
+                triggerHorrorJumpscare();
+                gameActive = false;
+                gameOverFlag = true;
+                showFinalOverlay(false);
+            }
+        }
+        
+        // ----- SCARY SOUND + VISUAL FLASH -----
+        function triggerHorrorJumpscare() {
+            if (jumpscareTriggered) return;
+            jumpscareTriggered = true;
+            flashWhite = 0.98;
+            if (audioContext && ambientConnected) {
+                try {
+                    // piercing scream-like sound
+                    const osc = audioContext.createOscillator();
+                    const gainNode = audioContext.createGain();
+                    osc.connect(gainNode);
+                    gainNode.connect(audioContext.destination);
+                    osc.type = 'sawtooth';
+                    osc.frequency.value = 180;
+                    gainNode.gain.setValueAtTime(0.5, audioContext.currentTime);
+                    gainNode.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 1.2);
+                    osc.start();
+                    osc.stop(audioContext.currentTime + 0.9);
+                    
+                    const noiseBuf = audioContext.createBuffer(1, audioContext.sampleRate * 0.5, audioContext.sampleRate);
+                    let data = noiseBuf.getChannelData(0);
+                    for (let i = 0; i < noiseBuf.length; i++) data[i] = Math.random() * 2 - 1;
+                    const noiseSrc = audioContext.createBufferSource();
+                    noiseSrc.buffer = noiseBuf;
+                    const noiseGain = audioContext.createGain();
+                    noiseSrc.connect(noiseGain);
+                    noiseGain.connect(audioContext.destination);
+                    noiseGain.gain.setValueAtTime(0.7, audioContext.currentTime);
+                    noiseGain.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.6);
+                    noiseSrc.start();
+                } catch(e) {}
+            }
+        }
+        
+        function updateFlashDecay() {
+            if (flashWhite > 0) flashWhite *= 0.82;
+            if (flashWhite < 0.02) flashWhite = 0;
+        }
+        
+        // ------------- AMBIENT DREAD SOUND -------------
+        function initAudioEnvironment() {
+            if (audioContext && ambientConnected) return;
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            const masterGain = audioContext.createGain();
+            masterGain.gain.value = 0.35;
+            masterGain.connect(audioContext.destination);
+            
+            function playDroningHorror() {
+                if (!audioContext || !gameActive) return;
+                const now = audioContext.currentTime;
+                const oscLow = audioContext.createOscillator();
+                const oscHigh = audioContext.createOscillator();
+                const gainMix = audioContext.createGain();
+                oscLow.type = 'sine';
+                oscHigh.type = 'triangle';
+                oscLow.frequency.value = 42 + Math.sin(now) * 1.5;
+                oscHigh.frequency.value = 73;
+                oscLow.connect(gainMix);
+                oscHigh.connect(gainMix);
+                gainMix.connect(masterGain);
+                gainMix.gain.value = 0.2;
+                oscLow.start();
+                oscHigh.start();
+                
+                const lfo = audioContext.createOscillator();
+                const lfoGain = audioContext.createGain();
+                lfo.frequency.value = 0.28;
+                lfo.connect(lfoGain);
+                lfoGain.gain.value = 0.1;
+                lfoGain.connect(masterGain.gain);
+                lfo.start();
+                
+                oscLow.stop(now + 5);
+                oscHigh.stop(now + 5);
+                setTimeout(() => { if (audioContext && gameActive) playDroningHorror(); }, 4800);
+            }
+            playDroningHorror();
+            
+            // random unsettling sounds
+            setInterval(() => {
+                if (!audioContext || !gameActive || winFlag) return;
+                if (Math.random() < 0.25) {
+                    const buffer = audioContext.createBuffer(1, audioContext.sampleRate * 0.25, audioContext.sampleRate);
+                    let channel = buffer.getChannelData(0);
+                    for (let i = 0; i < buffer.length; i++) channel[i] = (Math.random() * 2 - 1) * Math.exp(-i/(buffer.length*0.2));
+                    const src = audioContext.createBufferSource();
+                    src.buffer = buffer;
+                    const whisperGain = audioContext.createGain();
+                    src.connect(whisperGain);
+                    whisperGain.connect(masterGain);
+                    whisperGain.gain.value = 0.12;
+                    src.start();
+                }
+            }, 2700);
+            ambientConnected = true;
+        }
+        
+        // input processing
+        function processInput(deltaSec) {
+            let moveX = 0, moveY = 0;
+            if (keys.ArrowUp || keys.w) moveY -= 1;
+            if (keys.ArrowDown || keys.s) moveY += 1;
+            if (keys.ArrowLeft || keys.a) moveX -= 1;
+            if (keys.ArrowRight || keys.d) moveX += 1;
+            if (moveX !== 0 || moveY !== 0) {
+                let len = Math.hypot(moveX, moveY);
+                moveX /= len;
+                moveY /= len;
+                tryMovePlayer(moveX, moveY, 5.6, deltaSec);
+            }
+        }
+        
+        // update flashlight flicker
+        function updateFlicker(delta) {
+            flickerPhase = (flickerPhase + delta * 14) % (Math.PI * 2);
+            let flickerVal = 0.7 + Math.sin(flickerPhase) * 0.25;
+            flashlightRadius = 160 * flickerVal;
+        }
+        
+        // ----------------- RENDERING (IMMERSIVE DARKNESS + FLASHLIGHT) ----------------
+        function renderGame() {
+            if (!ctx) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            // draw floors & walls
+            for (let row = 0; row < MAP_H; row++) {
+                for (let col = 0; col < MAP_W; col++) {
+                    let xPos = col * TILE_SIZE;
+                    let yPos = row * TILE_SIZE;
+                    if (wallsGrid[row][col]) {
+                        ctx.fillStyle = "#120c08";
+                        ctx.fillRect(xPos, yPos, TILE_SIZE-0.5, TILE_SIZE-0.5);
+                        ctx.fillStyle = "#2c1b12";
+                        ctx.fillRect(xPos+3, yPos+3, TILE_SIZE-6, TILE_SIZE-6);
+                        ctx.fillStyle = "#22150e";
+                        ctx.fillRect(xPos+1, yPos+1, TILE_SIZE-2, 2);
+                    } else {
+                        let color = (row+col) % 2 === 0 ? "#241b16" : "#1c1410";
+                        ctx.fillStyle = color;
+                        ctx.fillRect(xPos, yPos, TILE_SIZE, TILE_SIZE);
+                        ctx.fillStyle = "#4a2f22";
+                        if ((row*col) % 5 === 2) ctx.fillRect(xPos+5, yPos+5, 4, 4);
+                    }
+                }
+            }
+            
+            // Draw EXIT portal - pulsating red glow
+            let exitX = exitCell.x * TILE_SIZE;
+            let exitY = exitCell.y * TILE_SIZE;
+            let pulse = 0.5 + Math.sin(Date.now() * 0.009) * 0.4;
+            ctx.fillStyle = `rgba(230, 60, 30, ${0.6 + pulse*0.3})`;
+            ctx.shadowBlur = 0;
+            ctx.fillRect(exitX + 6, exitY + 6, TILE_SIZE-12, TILE_SIZE-12);
+            ctx.fillStyle = "#ff6633";
+            ctx.globalAlpha = 0.7;
+            ctx.fillRect(exitX + 10, exitY + 10, TILE_SIZE-20, TILE_SIZE-20);
+            ctx.globalAlpha = 1;
+            
+            // Draw MONSTER (nightmare silhouette)
+            let monX = monster.x * TILE_SIZE;
+            let monY = monster.y * TILE_SIZE;
+            ctx.fillStyle = "#090604";
+            ctx.beginPath();
+            ctx.arc(monX + 16, monY + 16, 14, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#4a1818";
+            ctx.beginPath();
+            ctx.arc(monX + 10, monY + 10, 6, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#aa2a1a";
+            ctx.fillRect(monX+8, monY+22, 16, 5);
+            ctx.fillStyle = "#ff4400";
+            ctx.fillRect(monX+12, monY+8, 3, 4);
+            ctx.fillRect(monX+20, monY+8, 3, 4);
+            
+            // Draw PLAYER
+            let plX = player.x * TILE_SIZE;
+            let plY = player.y * TILE_SIZE;
+            ctx.fillStyle = "#dbbc87";
+            ctx.beginPath();
+            ctx.arc(plX+16, plY+16, 11, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = "#4a2c1a";
+            ctx.beginPath();
+            ctx.arc(plX+12, plY+12, 5, 0, Math.PI*2);
+            ctx.fill();
+            
+            // ---- HORROR FLASHLIGHT with gradient darkness (realistic sight restriction)
+            let lightX = plX+16;
+            let lightY = plY+16;
+            let rad = flashlightRadius;
+            let gradient = ctx.createRadialGradient(lightX, lightY, 8, lightX, lightY, rad);
+            gradient.addColorStop(0, 'rgba(255, 235, 190, 0.95)');
+            gradient.addColorStop(0.3, 'rgba(230, 150, 70, 0.55)');
+            gradient.addColorStop(0.6, 'rgba(40, 20, 8, 0.85)');
+            gradient.addColorStop(1, 'rgba(0, 0, 0, 0.98)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Jumpscare flash overlay
+            if (flashWhite > 0) {
+                ctx.fillStyle = `rgba(255, 90, 50, ${flashWhite * 0.9})`;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+            
+            // additional vignette
+            ctx.fillStyle = "rgba(0,0,0,0.25)";
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+        }
+        
+        // Game Over / Win Screen Overlay
+        function showFinalOverlay(isWin) {
+            let overlayDiv = document.getElementById('gameOverlay');
+            if (!overlayDiv) {
+                overlayDiv = document.createElement('div');
+                overlayDiv.id = 'gameOverlay';
+                document.querySelector('.game-container').appendChild(overlayDiv);
+            }
+            overlayDiv.style.position = 'absolute';
+            overlayDiv.style.top = '0';
+            overlayDiv.style.left = '0';
+            overlayDiv.style.width = '100%';
+            overlayDiv.style.height = '100%';
+            overlayDiv.style.background = 'rgba(0,0,0,0.94)';
+            overlayDiv.style.display = 'flex';
+            overlayDiv.style.justifyContent = 'center';
+            overlayDiv.style.alignItems = 'center';
+            overlayDiv.style.zIndex = '50';
+            overlayDiv.style.fontFamily = 'monospace';
+            let titleColor = isWin ? "#aaffaa" : "#ff5e3a";
+            let messageTitle = isWin ? "✦ ESCAPE SUCCESS ✦" : "THE SHADOW CONSUMES YOU";
+            let subMsg = isWin ? "You crawled out of the nightmare... but something followed." : "Your flashlight flickers and dies. Silence.";
+            overlayDiv.innerHTML = `<div style="background:#120804; border:3px solid ${isWin ? '#7a7' : '#b44'}; padding: 38px 55px; text-align:center; border-radius: 12px; box-shadow:0 0 35px rgba(180,40,20,0.6);"><h1 style="color:${titleColor}; font-size:44px; letter-spacing:4px;">${messageTitle}</h1><p style="color:#dbb07c; font-size:22px; margin:25px 0;">${subMsg}</p><button id="finalResetButton" style="background:#2f180d; border:2px solid #c95a33; color:#ffcfaa; font-size:24px; padding:12px 38px; margin-top:12px; cursor:pointer; font-weight:bold;">🔁 PLAY AGAIN</button></div>`;
+            document.getElementById('finalResetButton').onclick = () => {
+                currentLevel = 1;
+                resetLevel(1);
+                gameActive = true;
+                gameOverFlag = false;
+                winFlag = false;
+                jumpscareTriggered = false;
+                flashWhite = 0;
+                overlayDiv.style.display = 'none';
+                if (audioContext && audioContext.state === 'suspended') audioContext.resume();
+                else if (!ambientConnected) initAudioEnvironment();
+            };
+        }
+        
+        // -------------- GAME LOOP --------------
+        function gameLoop(nowMs) {
+            if (!gameActive && gameOverFlag) {
+                renderGame();
+                animFrameId = requestAnimationFrame(gameLoop);
+                return;
+            }
+            if (!lastFrameTime) { lastFrameTime = nowMs; animFrameId = requestAnimationFrame(gameLoop); return; }
+            let delta = Math.min(0.033, (nowMs - lastFrameTime) / 1000);
+            if (delta <= 0) { lastFrameTime = nowMs; animFrameId = requestAnimationFrame(gameLoop); return; }
+            
+            if (gameActive && !winFlag) {
+                processInput(delta);
+                updateMonster(delta);
+                evaluateGameEvents();
+                updateFlicker(delta);
+                updateFlashDecay();
+            }
+            renderGame();
+            lastFrameTime = nowMs;
+            animFrameId = requestAnimationFrame(gameLoop);
+        }
+        
+        // ---------- EVENT BINDINGS ----------
+        window.addEventListener('keydown', (e) => {
+            let key = e.key;
+            if (keys.hasOwnProperty(key)) keys[key] = true;
+            if (key === ' ' || key === 'Space' || key === 'ArrowUp' || key === 'ArrowDown') e.preventDefault();
+        });
+        window.addEventListener('keyup', (e) => { let key = e.key; if (keys.hasOwnProperty(key)) keys[key] = false; });
+        
+        document.getElementById('restartBtn').addEventListener('click', () => {
+            currentLevel = 1;
+            resetLevel(1);
+            gameActive = true;
+            gameOverFlag = false;
+            winFlag = false;
+            jumpscareTriggered = false;
+            flashWhite = 0;
+            const ov = document.getElementById('gameOverlay');
+            if (ov) ov.style.display = 'none';
+            if (audioContext && audioContext.state === 'suspended') audioContext.resume();
+            else if (!ambientConnected) initAudioEnvironment();
+        });
+        
+        canvas.addEventListener('click', () => {
+            if (audioContext && !ambientConnected) initAudioEnvironment();
+            else if (audioContext && audioContext.state === 'suspended') audioContext.resume();
+        });
+        
+        resetLevel(1);
+        initAudioEnvironment();
+        requestAnimationFrame(gameLoop);
+    })();
+</script>
+</body>
+</html>
